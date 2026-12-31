@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>DR. DRIVING // ONLINE</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    body {
+      background: #0c0f14;
+      color: #f3f6fc;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      overflow: hidden;
+      user-select: none;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      background: #151a23;
+      border-bottom: 1px solid #263042;
+      font-size: 12px;
+    }
+    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    input, button {
+      background: #0f141c;
+      color: #f3f6fc;
+      border: 1px solid #2b3850;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    input { width: 78px; text-transform: uppercase; letter-spacing: 1px; }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+    button.ghost { background: #1a2230; color: #cbd5e1; }
+    #status { color: #93c5fd; font-weight: 800; }
+    #arena {
+      position: relative;
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+    .pane { position: relative; flex: 1; height: 100%; }
+    .pane + .pane { border-left: 3px solid #f8fafc; }
+    canvas { display: block; width: 100%; height: 100%; }
+    .tag {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: rgba(12,15,20,0.78);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .banner {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(12, 15, 20, 0.88);
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 14px 18px;
+      text-align: center;
+      display: none;
+      z-index: 15;
+      min-width: 220px;
+    }
+    .banner.show { display: block; }
+    .banner h3 { font-size: 20px; margin-bottom: 6px; }
+    .banner p { font-size: 12px; color: #94a3b8; margin-bottom: 10px; }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 0.8fr 1fr;
+      gap: 8px;
+      padding: 8px;
+      background: #151a23;
+      border-top: 1px solid #263042;
+    }
+    .ctrl {
+      padding: 14px 0;
+      font-size: 18px;
+      background: #1e2636;
+      border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="row">
+      <button class="primary" id="hostBtn" type="button">HOST</button>
+      <input id="roomInput" placeholder="CODE" maxlength="6" />
+      <button id="joinBtn" type="button">JOIN</button>
+      <button class="ghost" id="botBtn" type="button">VS BOT</button>
+    </div>
+    <div class="row">
+      <span id="status">READY</span>
+      <button id="sfxBtn" type="button">SFX: ON</button>
+    </div>
+  </div>
+
+  <div id="arena">
+    <div class="pane">
+      <canvas id="cMe"></canvas>
+      <div class="tag">YOU: <span id="scoreMe">0</span></div>
+    </div>
+    <div class="pane">
+      <canvas id="cOpp"></canvas>
+      <div class="tag"><span id="oppLabel">RIVAL</span>: <span id="scoreOpp">0</span></div>
+    </div>
+
+    <div class="banner" id="banner">
+      <h3 id="bannerTitle">FINISH</h3>
+      <p id="bannerSub">Tap rematch to race again.</p>
+      <button class="primary" id="rematchBtn" type="button">REMATCH</button>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="ctrl" data-act="left" type="button">◀</button>
+    <button class="ctrl" data-act="boost" type="button">NITRO</button>
+    <button class="ctrl" data-act="right" type="button">▶</button>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script>
+    const LANES = 3;
+    const PREFIX = "dd_online_v1_";
+    const cMe = document.getElementById("cMe"), ctxMe = cMe.getContext("2d");
+    const cOpp = document.getElementById("cOpp"), ctxOpp = cOpp.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const roomInput = document.getElementById("roomInput");
+    const scoreMeEl = document.getElementById("scoreMe");
+    const scoreOppEl = document.getElementById("scoreOpp");
+    const oppLabelEl = document.getElementById("oppLabel");
+    const bannerEl = document.getElementById("banner");
+    const bannerTitle = document.getElementById("bannerTitle");
+    const bannerSub = document.getElementById("bannerSub");
+    const rematchBtn = document.getElementById("rematchBtn");
+    const sfxBtn = document.getElementById("sfxBtn");
+
+    // Web Audio SFX
+    let soundOn = localStorage.getItem("dd_online_sfx") !== "off";
+    let audioCtx = null;
+    function syncSfx() { sfxBtn.textContent = soundOn ? "SFX: ON" : "SFX: OFF"; }
+    syncSfx();
+    function tone(f1, f2, dur, type = "sine", vol = 0.08) {
+      if (!soundOn) return;
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return;
+      if (!audioCtx) audioCtx = new C();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f1, now);
+      if (f2) osc.frequency.exponentialRampToValueAtTime(f2, now + dur);
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(g); g.connect(audioCtx.destination);
+      osc.start(now); osc.stop(now + dur);
+    }
+    sfxBtn.addEventListener("click", () => {
+      soundOn = !soundOn;
+      localStorage.setItem("dd_online_sfx", soundOn ? "on" : "off");
+      syncSfx();
+    });
+
+    function makeCar(color) {
+      return {
+        lane: 1, x: 0, tilt: 0, score: 0, roadY: 0,
+        boost: 0, spawnT: 0.4, traffic: [], alive: true, color, botTimer: 0.7
+      };
+    }
+    const me = makeCar("#3b82f6");
+    const opp = makeCar("#ef4444");
+
+    let peer = null, conn = null, bc = null, clientId = Math.random().toString(36).slice(2, 8);
+    let vsBot = true, raceOver = false, lastSend = 0, lastTime = performance.now();
+
+    function randCode() {
+      return Math.random().toString(36).slice(2, 6).toUpperCase();
+    }
+
+    function sendPacket(payload) {
+      if (conn && conn.open) conn.send(payload);
+      if (bc) bc.postMessage({ from: clientId, ...payload });
+    }
+
+    function attachLocalRoom(code) {
+      if (bc) bc.close();
+      if (!("BroadcastChannel" in window)) return;
+      bc = new BroadcastChannel(PREFIX + code);
+      bc.onmessage = (e) => {
+        const msg = e.data;
+        if (!msg || msg.from === clientId) return;
+        handleMessage(msg);
+      };
+    }
+
+    function handleMessage(msg) {
+      if (msg.type === "hello") {
+        vsBot = false;
+        oppLabelEl.textContent = "ONLINE";
+        statusEl.textContent = "CONNECTED";
+        resetRace();
+        sendPacket({ type: "start" });
+      } else if (msg.type === "start") {
+        vsBot = false;
+        oppLabelEl.textContent = "ONLINE";
+        statusEl.textContent = "CONNECTED";
+        resetRace();
+      } else if (msg.type === "state") {
+        vsBot = false;
+        opp.lane = msg.lane;
+        opp.score = msg.score;
+        opp.alive = msg.alive;
+        opp.boost = msg.boost;
+        checkFinish();
+      } else if (msg.type === "rematch") {
+        resetRace();
+      }
+    }
+
+    function bindPeerConn(c) {
+      conn = c;
+      conn.on("open", () => {
+        vsBot = false;
+        oppLabelEl.textContent = "ONLINE";
+        statusEl.textContent = "CONNECTED";
+        resetRace();
+        conn.send({ type: "start" });
+      });
+      conn.on("data", handleMessage);
+      conn.on("close", () => { statusEl.textContent = "PEER CLOSED"; });
+    }
+
+    document.getElementById("hostBtn").addEventListener("click", () => {
+      const code = (roomInput.value.trim() || randCode()).toUpperCase();
+      roomInput.value = code;
+      attachLocalRoom(code);
+      statusEl.textContent = "ROOM " + code;
+
+      if (window.Peer) {
+        if (peer) peer.destroy();
+        peer = new Peer(PREFIX + code);
+        peer.on("connection", bindPeerConn);
+        peer.on("error", () => {
+          statusEl.textContent = "LOCAL/RELAY " + code;
+        });
+      }
+      sendPacket({ type: "hello" });
+    });
+
+    document.getElementById("joinBtn").addEventListener("click", () => {
+      const code = roomInput.value.trim().toUpperCase();
+      if (!code) return;
+      attachLocalRoom(code);
+      statusEl.textContent = "JOINING " + code;
+
+      if (window.Peer) {
+        if (peer) peer.destroy();
+        peer = new Peer();
+        peer.on("open", () => bindPeerConn(peer.connect(PREFIX + code)));
+        peer.on("error", () => {
+          statusEl.textContent = "TAB/LAN " + code;
+        });
+      }
+      sendPacket({ type: "hello" });
+    });
+
+    document.getElementById("botBtn").addEventListener("click", () => {
+      if (conn) { conn.close(); conn = null; }
+      vsBot = true;
+      oppLabelEl.textContent = "BOT";
+      statusEl.textContent = "VS BOT";
+      resetRace();
+    });
+
+    rematchBtn.addEventListener("click", () => {
+      resetRace();
+      sendPacket({ type: "rematch" });
+    });
+
+    function resize() {
+      [cMe, cOpp].forEach(c => {
+        const r = c.parentElement.getBoundingClientRect();
+        c.width = Math.max(160, Math.floor(r.width));
+        c.height = Math.max(240, Math.floor(r.height));
+      });
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function laneX(w, lane) {
+      const roadW = w * 0.84;
+      return (w - roadW) / 2 + (roadW / LANES) * (lane + 0.5);
+    }
+
+    function resetRace() {
+      Object.assign(me, makeCar("#3b82f6"));
+      Object.assign(opp, makeCar("#ef4444"));
+      me.x = laneX(cMe.width, 1);
+      opp.x = laneX(cOpp.width, 1);
+      raceOver = false;
+      bannerEl.classList.remove("show");
+    }
+
+    function steer(d) {
+      if (!me.alive || raceOver) return;
+      me.lane = Math.max(0, Math.min(LANES - 1, me.lane + d));
+      me.tilt = d * 0.25;
+    }
+
+    function boost() {
+      if (!me.alive || raceOver || me.boost > 0) return;
+      me.boost = 1.0;
+      tone(200, 440, 0.14, "sawtooth", 0.05);
+    }
+
+    document.querySelectorAll(".ctrl").forEach(b => {
+      b.addEventListener("pointerdown", e => {
+        e.preventDefault();
+        const act = b.dataset.act;
+        if (act === "left") steer(-1);
+        if (act === "right") steer(1);
+        if (act === "boost") boost();
+      });
+    });
+
+    window.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft" || e.key === "a") steer(-1);
+      if (e.key === "ArrowRight" || e.key === "d") steer(1);
+      if (e.key === "ArrowUp" || e.key === "w") boost();
+    });
+
+    function checkFinish() {
+      if (raceOver) return;
+      if (!me.alive && !opp.alive) {
+        raceOver = true;
+        bannerTitle.textContent = "DRAW";
+        bannerSub.textContent = `YOU ${me.score} — RIVAL ${opp.score}`;
+        bannerEl.classList.add("show");
+      } else if (!me.alive) {
+        raceOver = true;
+        bannerTitle.textContent = "YOU CRASHED";
+        bannerSub.textContent = `Rival wins (${opp.score} vs ${me.score})`;
+        bannerEl.classList.add("show");
+      } else if (!opp.alive && !vsBot) {
+        raceOver = true;
+        bannerTitle.textContent = "YOU WIN!";
+        bannerSub.textContent = `Your score ${me.score} vs ${opp.score}`;
+        bannerEl.classList.add("show");
+      }
+    }
+
+    function updateCar(p, canvas, dt, isLocal, isBot = false) {
+      const w = canvas.width, h = canvas.height;
+      const roadW = w * 0.84, laneW = roadW / LANES;
+      const carW = Math.min(44, laneW * 0.66), carH = carW * 1.65;
+      const py = h - carH * 0.9;
+
+      if (p.boost > 0) p.boost = Math.max(0, p.boost - dt);
+      const spd = (4.6 + Math.min(3, p.score * 0.015)) * (p.boost > 0 ? 1.5 : 1);
+      p.roadY = (p.roadY + spd * dt * 65) % 48;
+      p.x += (laneX(w, p.lane) - p.x) * Math.min(1, dt * 16);
+      p.tilt *= Math.pow(0.05, dt);
+
+      if ((!isLocal && !isBot) || !p.alive || raceOver) return;
+
+      if (isBot) {
+        p.botTimer -= dt;
+        if (p.botTimer <= 0) {
+          p.botTimer = 0.55 + Math.random() * 0.7;
+          const danger = p.traffic.some(t => t.lane === p.lane && t.y > h * 0.35 && t.y < py + 20);
+          if (danger) {
+            const safeLanes = [0, 1, 2].filter(l => !p.traffic.some(t => t.lane === l && t.y > h * 0.25));
+            if (safeLanes.length) p.lane = safeLanes[Math.floor(Math.random() * safeLanes.length)];
+          }
+        }
+      }
+
+      p.score += Math.round(dt * 12 * (p.boost > 0 ? 1.5 : 1));
+      p.spawnT -= dt;
+      if (p.spawnT <= 0) {
+        p.traffic.push({ lane: Math.floor(Math.random() * LANES), y: -carH });
+        p.spawnT = 0.85 + Math.random() * 0.55;
+      }
+      for (let i = p.traffic.length - 1; i >= 0; i--) {
+        const t = p.traffic[i];
+        t.y += spd * 0.72 * dt * 65;
+        if (Math.abs(laneX(w, t.lane) - p.x) < carW * 0.72 && Math.abs(t.y - py) < carH * 0.75) {
+          p.alive = false;
+          if (isLocal) tone(160, 45, 0.3, "sawtooth", 0.14);
+          checkFinish();
+        }
+        if (t.y > h + carH) p.traffic.splice(i, 1);
+      }
+    }
+
+    function drawPane(ctx, canvas, p) {
+      const w = canvas.width, h = canvas.height;
+      const roadW = w * 0.84, startX = (w - roadW) / 2, laneW = roadW / LANES;
+      const carW = Math.min(44, laneW * 0.66), carH = carW * 1.65;
+
+      ctx.fillStyle = "#16261d"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#262b33"; ctx.fillRect(startX, 0, roadW, h);
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      for (let l = 1; l < LANES; l++) {
+        const lx = startX + laneW * l - 2;
+        for (let y = -48; y < h + 48; y += 48) ctx.fillRect(lx, y + p.roadY, 4, 24);
+      }
+      p.traffic.forEach(t => {
+        ctx.fillStyle = "#f97316";
+        ctx.beginPath();
+        ctx.roundRect(laneX(w, t.lane) - carW / 2, t.y - carH / 2, carW, carH, 8);
+        ctx.fill();
+      });
+      ctx.save();
+      ctx.translate(p.x, h - carH * 0.9);
+      ctx.rotate(p.tilt);
+      ctx.fillStyle = p.alive ? p.color : "#64748b";
+      ctx.beginPath();
+      ctx.roundRect(-carW / 2, -carH / 2, carW, carH, 8);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      updateCar(me, cMe, dt, true, false);
+      updateCar(opp, cOpp, dt, false, vsBot);
+      drawPane(ctxMe, cMe, me);
+      drawPane(ctxOpp, cOpp, opp);
+      scoreMeEl.textContent = me.score;
+      scoreOppEl.textContent = opp.score;
+
+      if (!vsBot && now - lastSend > 80) {
+        lastSend = now;
+        sendPacket({ type: "state", lane: me.lane, score: me.score, alive: me.alive, boost: me.boost });
+      }
+      requestAnimationFrame(loop);
+    }
+    resetRace();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
